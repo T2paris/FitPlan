@@ -1,0 +1,354 @@
+{
+ "BASKETBALL_D": [
+  {
+   "n": "Musculação",
+   "c": "var(--lime)",
+   "g": "Força",
+   "it": [
+    [
+     "Supino plano com barra ou halteres",
+     "4 séries × 10–12 reps · sobrecarga máxima"
+    ],
+    [
+     "Press de ombros com halteres",
+     "3 × 10–12 · amplitude total"
+    ],
+    [
+     "Extensões de tríceps na polia",
+     "3 × 12–15 · contração máxima"
+    ],
+    [
+     "Aberturas com halteres",
+     "3 × 12 · estiramento controlado"
+    ],
+    [
+     "Elevações laterais ligeiras",
+     "3 × 15 · sem balanço do tronco"
+    ],
+    [
+     "Prancha abdominal isométrica",
+     "3 × 45 s · core ativo"
+    ]
+   ]
+  },
+  {
+   "n": "Treino técnico",
+   "c": "var(--coral)",
+   "g": "Drible",
+   "it": [
+    [
+     "Drills de drible estático a 2 bolas",
+     "15 min · precisão motora"
+    ],
+    [
+     "Form shooting a 1–2 m do cesto",
+     "20 min · repetição consistente",
+     "Lançamento +0.8"
+    ],
+    [
+     "Mobilidade e ativação dinâmica",
+     "10 min · flexibilidade funcional",
+     "Drible +0.5"
+    ]
+   ]
+  },
+  {
+   "n": "Salto e pliometria",
+   "c": "var(--ice)",
+   "g": "Salto",
+   "it": [
+    [
+     "Spanish squat isométrico",
+     "4 × 45 s · banda grossa atrás do joelho",
+     0,
+     1
+    ],
+    [
+     "Box step-downs controlados",
+     "3 × 10 por perna · descida de 3 s, sem impacto",
+     0,
+     1
+    ],
+    [
+     "Pogo hops em solo macio",
+     "3 × 15 · baixa amplitude, sem dor no tendão"
+    ],
+    [
+     "Wall sit isométrico com calcanhar alto",
+     "3 × 45 s · fortalece o tendão"
+    ]
+   ]
+  },
+  {
+   "n": "Recuperação",
+   "c": "var(--lime)",
+   "g": "Resistência",
+   "it": [
+    [
+     "Libertação miofascial com rolo",
+     "10 min · gémeos, quadríceps, banda iliotibial e glúteos"
+    ],
+    [
+     "Alongamentos estáticos e mobilidade",
+     "10 min · respiração diafragmática profunda"
+    ],
+    [
+     "Banho de contraste frio/quente",
+     "6 min · reduz a inflamação"
+    ]
+   ]
+  },
+  {
+   "n": "Nutrição",
+   "c": "var(--coral)",
+   "g": "Resistência",
+   "it": [
+    [
+     "Pequeno-almoço de alta energia",
+     "Omelete (3 claras + 1 ovo), espinafres, chá verde"
+    ],
+    [
+     "Almoço de performance",
+     "160 g de peixe grelhado, batata-doce, salada"
+    ],
+    [
+     "Lanche pré-treino (60–90 min antes)",
+     "Iogurte grego, nozes, banana"
+    ],
+    [
+     "Jantar de reparação",
+     "Salmão ou carne magra, legumes salteados, abacate"
+    ]
+   ]
+  },
+  {
+   "n": "Suplementos",
+   "c": "var(--ice)",
+   "g": "Resistência",
+   "it": [
+    [
+     "Creatina monohidratada (5 g)",
+     "Diário · potência neuromuscular",
+     0,
+     1
+    ],
+    [
+     "Whey isolada (30 g)",
+     "Logo após o treino"
+    ],
+    [
+     "Colagénio + vitamina C (15 g)",
+     "45 min antes dos saltos · reforça o tendão",
+     0,
+     1
+    ],
+    [
+     "Magnésio bisglicinato (300 mg)",
+     "Antes de deitar · sono profundo"
+    ]
+   ]
+  }
+ ],
+ "RUNNING_D": [
+  {
+   "n": "Corrida e ritmo",
+   "c": "var(--strava)",
+   "g": "Pace",
+   "it": [
+    [
+     "Aquecimento dinâmico e trote suave",
+     "10 min · ativação de passadas e mobilidade"
+    ],
+    [
+     "Treino de Ritmo / Fartlek Strava (5 km)",
+     "Alternar 500m ritmo 4:50/km com 200m trote",
+     "Pace +1.2"
+    ],
+    [
+     "Tiros de velocidade (6 × 150m)",
+     "Máxima aceleração e impulsão dos pés",
+     "Pace +0.9"
+    ],
+    [
+     "Arrefecimento e volta à calma",
+     "8 min · trote de regeneração e respiração"
+    ]
+   ]
+  },
+  {
+   "n": "Fortalecimento de pernas",
+   "c": "var(--lime)",
+   "g": "Força Pernas",
+   "it": [
+    [
+     "Agachamento búlgaro unilateral",
+     "3 séries × 10 reps/perna · equilíbrio e força"
+    ],
+    [
+     "Elevação excêntrica de gémeos e sóleo",
+     "4 × 15 reps · descida de 4s, protege tendão",
+     0,
+     1
+    ],
+    [
+     "Ponte de glúteos e posterior",
+     "3 × 12 reps · propulsão mecânica da passada"
+    ],
+    [
+     "Prancha e core anti-rotação",
+     "3 × 45 s · estabilidade e postura de corrida"
+    ]
+   ]
+  },
+  {
+   "n": "Técnica e cadência",
+   "c": "var(--ice)",
+   "g": "Cadência",
+   "it": [
+    [
+     "Drills de cadência 180 spm",
+     "3 × 45 s · contacto no médio-pé, sem aterragem no calcanhar"
+    ],
+    [
+     "A-Skips e skipping dinâmico",
+     "12 min · reatividade elástica do tornozelo",
+     0,
+     1
+    ],
+    [
+     "Mobilidade de anca e flexores",
+     "10 min · amplitude e soltura de passada"
+    ]
+   ]
+  },
+  {
+   "n": "Recuperação do corredor",
+   "c": "var(--lime)",
+   "g": "Recuperação",
+   "it": [
+    [
+     "Libertação miofascial com rolo",
+     "12 min · gémeos, banda iliotibial e fáscia plantar"
+    ],
+    [
+     "Alongamentos estáticos profundos",
+     "10 min · isquiotibiais e quadríceps"
+    ],
+    [
+     "Banho de contraste ou imersão fria",
+     "6 min · redução de microlesões por impacto"
+    ]
+   ]
+  },
+  {
+   "n": "Nutrição & Eletrólitos",
+   "c": "var(--coral)",
+   "g": "Resistência",
+   "it": [
+    [
+     "Pré-corrida: Hidratos de rápida absorção",
+     "Banana com mel ou torrada com compota (60m antes)"
+    ],
+    [
+     "Hidratação com sais minerais",
+     "500 ml de água com eletrólitos antes da saída"
+    ],
+    [
+     "Pós-corrida: Janela anabólica",
+     "Iogurte grego com fruta ou batido de proteína"
+    ],
+    [
+     "Jantar reparador",
+     "Salmão fresco, batata-doce e vegetais ricos em magnésio"
+    ]
+   ]
+  },
+  {
+   "n": "Suplementos de endurance",
+   "c": "var(--ice)",
+   "g": "Resistência",
+   "it": [
+    [
+     "Eletrólitos e sais minerais",
+     "Durante e após corridas superiores a 40 minutos"
+    ],
+    [
+     "Beta-Alanina (3 g)",
+     "Tampão do ácido lático e resistência à fadiga"
+    ],
+    [
+     "Colagénio hidrolisado + Vitamina C (15 g)",
+     "45 min antes da corrida · proteção articular",
+     0,
+     1
+    ],
+    [
+     "Magnésio bisglicinato (300 mg)",
+     "Antes de deitar · prevenção de cãibras noturnas"
+    ]
+   ]
+  }
+ ],
+ "BASKETBALL_DAYS": [
+  [
+   "2ª",
+   "Segunda-feira",
+   "Força superior e fundações"
+  ],
+  [
+   "3ª",
+   "Terça-feira",
+   "Habilidades técnicas",
+   3
+  ],
+  [
+   "4ª",
+   "Quarta-feira",
+   "Pernas pesadas e impulsão",
+   9
+  ],
+  [
+   "5ª",
+   "Quinta-feira",
+   "Recuperação ativa e regeneração",
+   -1
+  ],
+  [
+   "6ª",
+   "Sexta-feira",
+   "Puxadas, costas e potência",
+   12
+  ]
+ ],
+ "RUNNING_DAYS": [
+  [
+   "2ª",
+   "Segunda-feira",
+   "Sessão Strava: 5 km ritmo e velocidade"
+  ],
+  [
+   "3ª",
+   "Terça-feira",
+   "Fortalecimento de pernas e core",
+   4
+  ],
+  [
+   "4ª",
+   "Quarta-feira",
+   "Tiros de cadência e aceleração",
+   3
+  ],
+  [
+   "5ª",
+   "Quinta-feira",
+   "Recuperação ativa e regeneração",
+   -1
+  ],
+  [
+   "6ª",
+   "Sexta-feira",
+   "Longão de fim de semana (8 km)",
+   5
+  ]
+ ]
+}
