@@ -1,44 +1,66 @@
-import Storage from 'expo-sqlite/kv-store';
+// Modelo de corrida + cálculos + persistência local.
+// Antes: módulo expo-sqlite (kv-store) que não era usado por nenhum ecrã.
+// Agora: modelo único usado pelo tracker, pela cache offline e pela sincronização
+// com o Supabase (tabelas runs, run_points e run_splits).
+import { readJSON, writeJSON } from './local-store';
 
 export type Coord = { latitude: number; longitude: number };
+
+export type RunPoint = {
+  seq: number;
+  t: number; // epoch ms
+  latitude: number;
+  longitude: number;
+  altitude: number | null;
+  accuracy: number | null;
+};
 
 export type Split = { km: number; seconds: number; elev: number };
 
 export type Run = {
-  id: string;
+  id: string; // UUID gerado no dispositivo
   title: string;
-  startedAt: number;
-  distanceKm: number;
+  startedAt: number; // epoch ms
+  endedAt: number | null;
+  distanceM: number;
   movingSec: number;
   elevGain: number;
   kcal: number;
-  route: Coord[];
+  isSimulated: boolean;
+  points: RunPoint[];
   splits: Split[];
+  synced?: boolean;
 };
 
-const KEY = 'ft_runs_v1';
-export const KCAL_PER_KM = 65;
+const RUNS_KEY = 'ft_runs_v2';
+const ACTIVE_KEY = 'ft_active_run';
+
+/** Fallback quando o peso não é conhecido (valor que a app já usava). */
+export const KCAL_PER_KM = 68;
+/** Leituras GPS com erro acima disto são ignoradas. */
+export const MAX_ACCURACY_M = 50;
+
+/** Estimativa simples: ≈1 kcal por kg por km. Sem peso, usa 68 kcal/km. */
+export function estimateKcal(distanceKm: number, weightKg?: number | null) {
+  const perKm = weightKg && weightKg > 0 ? weightKg : KCAL_PER_KM;
+  return Math.max(0, Math.round(distanceKm * perKm));
+}
 
 export function loadRuns(): Run[] {
-  try {
-    const raw = Storage.getItemSync(KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const v = readJSON<Run[]>(RUNS_KEY, []);
+  return Array.isArray(v) ? v : [];
 }
 
 export function saveRuns(runs: Run[]) {
-  try {
-    Storage.setItemSync(KEY, JSON.stringify(runs));
-  } catch {}
+  writeJSON(RUNS_KEY, runs);
 }
 
-export function clearRuns() {
-  try {
-    Storage.removeItemSync(KEY);
-  } catch {}
+/** Corrida em curso: gravada continuamente para não se perder se a app fechar. */
+export function saveActiveRun(run: Partial<Run> | null) {
+  writeJSON(ACTIVE_KEY, run);
+}
+export function loadActiveRun(): Partial<Run> | null {
+  return readJSON<Partial<Run> | null>(ACTIVE_KEY, null);
 }
 
 /** Distância em metros entre duas coordenadas (Haversine). */
@@ -74,3 +96,33 @@ export function avgPace(distanceKm: number, movingSec: number) {
   return distanceKm > 0.02 ? movingSec / distanceKm : 0;
 }
 
+/** Projeta o percurso real para um SVG (largura w, altura h, margem pad). */
+export function routeToSvg(points: RunPoint[], w = 320, h = 180, pad = 16): [number, number][] {
+  if (points.length < 2) return [];
+  const lats = points.map((p) => p.latitude);
+  const lngs = points.map((p) => p.longitude);
+  const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+  const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
+  const midLat = ((minLat + maxLat) / 2) * (Math.PI / 180);
+  const spanX = Math.max((maxLng - minLng) * Math.cos(midLat), 1e-9);
+  const spanY = Math.max(maxLat - minLat, 1e-9);
+  const scale = Math.min((w - 2 * pad) / spanX, (h - 2 * pad) / spanY);
+  const offX = (w - spanX * scale) / 2;
+  const offY = (h - spanY * scale) / 2;
+  return points.map((p) => [
+    +(offX + (p.longitude - minLng) * Math.cos(midLat) * scale).toFixed(1),
+    +(h - offY - (p.latitude - minLat) * scale).toFixed(1),
+  ]);
+}
+
+/** Texto curto para o histórico: "Hoje às 18:20", "Ontem às 07:05", "12/11 às 09:30". */
+export function formatRunDate(ms: number) {
+  const d = new Date(ms);
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const today = new Date();
+  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diffDays = Math.round((startOf(today) - startOf(d)) / 86400000);
+  if (diffDays === 0) return `Hoje às ${hm}`;
+  if (diffDays === 1) return `Ontem às ${hm}`;
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} às ${hm}`;
+}

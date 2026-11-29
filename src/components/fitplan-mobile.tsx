@@ -4,25 +4,25 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { LOGO_MARK, LOGO_FULL } from '../constants/logo';
 
-// ── 0. ARMAZENAMENTO SEGURO RESILIENTE A WEBVIEWS ──
-const storage = (() => {
-  try {
-    const ls = typeof window !== 'undefined' ? window.localStorage : null;
-    if (ls) {
-      const probe = '__ft_probe__';
-      ls.setItem(probe, '1');
-      ls.removeItem(probe);
-      return ls;
-    }
-  } catch { }
-  const mem = new Map();
-  return {
-    getItem: (k: string) => (mem.has(k) ? mem.get(k) : null),
-    setItem: (k: string, v: string) => { mem.set(k, String(v)); },
-    removeItem: (k: string) => { mem.delete(k); },
-    clear: () => { mem.clear(); },
-  };
-})();
+import { localStore, readJSON, writeJSON, clearAppCache, uuid } from '../lib/local-store';
+import {
+  type Run, type RunPoint, type Split, loadRuns, saveRuns, saveActiveRun, loadActiveRun, estimateKcal,
+  formatRunDate, routeToSvg, distanceMeters, MAX_ACCURACY_M,
+} from '../lib/runs';
+import { getSupabase, isConfigured } from '../lib/supabase/client';
+import * as authSvc from '../lib/supabase/auth';
+import * as profileSvc from '../lib/supabase/profile';
+import * as sportsSvc from '../lib/supabase/sports';
+import * as plansSvc from '../lib/supabase/plans';
+import * as progressSvc from '../lib/supabase/progress';
+import * as runsSvc from '../lib/supabase/runs';
+import * as rankingSvc from '../lib/supabase/ranking';
+import * as chatSvc from '../lib/supabase/chat';
+import * as syncSvc from '../lib/supabase/sync';
+
+// ── 0. ARMAZENAMENTO LOCAL (cache offline) ──
+// A lógica foi movida para src/lib/local-store.ts para ser partilhada com os serviços.
+const storage = localStore;
 
 // ── 1. ÍCONES VETORIAIS SVG DO DESIGN (INCLUI STRAVA & RUNNING) ──
 const P: Record<string, string> = {
@@ -220,30 +220,12 @@ const SCH = [
   ['17:00', 'Recuperação ativa e rolo de espuma'],
 ];
 
-// Radar & atributos
+// Radar & atributos (os valores são calculados a partir dos exercícios concluídos)
 const BASKETBALL_AX = ['Drible', 'Lançamento', 'Salto', 'Força', 'Resistência'];
-const BASKETBALL_VALS = [74, 76, 72, 78, 79];
-
 const RUNNING_AX = ['Pace / Vel', 'Resistência', 'Cadência', 'Força Pernas', 'Recuperação'];
-const RUNNING_VALS = [82, 88, 80, 76, 84];
+// Nota: a liga deixou de usar atletas fictícios. A classificação vem do Supabase (get_leaderboard).
 
-const BASKETBALL_LG = [
-  ['Lucas “Skywalker” Mendes', 'Porto', 18, 89],
-  ['Diogo “Sniper” Silva', 'Lisboa', 12, 85],
-  ['Tiago “Flash” Santos', 'Coimbra', 9, 81],
-  ['Tito (tu)', 'A tua cidade', 0, 78],
-  ['André “Dunk” Ferreira', 'Braga', 6, 77],
-  ['Rafael “Lockdown” Costa', 'Faro', 5, 73],
-];
-
-const RUNNING_LG = [
-  ['Pedro “Marathon” Pires', 'Lisboa', 24, 91],
-  ['Sofia “Cadence” Ramos', 'Porto', 19, 86],
-  ['Gonçalo “Sub-4” Martins', 'Coimbra', 14, 83],
-  ['Tito (tu)', 'A tua cidade', 0, 80],
-  ['Beatriz “Trail” Lopes', 'Braga', 9, 77],
-  ['João Vieira', 'Faro', 6, 74],
-];
+const COACH_HELLO = 'Olá! Sou o teu coach FitPlan. Pergunta-me o que quiseres sobre treino, corrida, nutrição ou recuperação.';
 
 const R: Record<string, string> = {
   'Como aquecer?':
@@ -291,18 +273,6 @@ const ROUTE_PTS: [number, number][] = [
   [130, 146], [95, 148], [65, 152], [45, 145],
 ];
 
-// Cálculo de distância Haversine para GPS real
-function haversineDistance(lat1: number, lon1: number, lat2: number, lon2: number) {
-  const R = 6371; // km
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
-}
-
 // Formatadores Strava
 const formatTime = (sec: number) => {
   const m = Math.floor(sec / 60);
@@ -321,10 +291,23 @@ const formatPace = (sec: number, dist: number) => {
 // ── 3. COMPONENTE FITPLAN MOBILE COM SISTEMA STRAVA ──
 export default function FitPlanMobile({
   confirmAction,
+  supabaseUrl,
+  supabaseKey,
 }: {
   confirmAction?: (message: string) => Promise<boolean>;
+  supabaseUrl?: string;
+  supabaseKey?: string;
   dom?: import('expo/dom').DOMProps;
 }) {
+  // Cliente Supabase (null = modo local, sem backend configurado)
+  const cloud = isConfigured({ url: supabaseUrl, key: supabaseKey });
+  const sbRef = useRef<any>(null);
+  const getSb = () => {
+    if (!cloud) return null;
+    if (!sbRef.current) sbRef.current = getSupabase({ url: supabaseUrl, key: supabaseKey });
+    return sbRef.current;
+  };
+
   // Estados de navegação
   const [tab, setTab] = useState<number>(0);
   const [day, setDay] = useState<number | null>(null);
@@ -344,19 +327,20 @@ export default function FitPlanMobile({
   const [eq, setEq] = useState<number>(() => {
     try { const v = storage.getItem('ft_eq'); return v !== null ? Number(v) : 0; } catch { return 0; }
   });
-  const [done, setDone] = useState<Record<string, boolean>>(() => {
-    try { return JSON.parse(storage.getItem('ft_done')) || {}; } catch { return {}; }
+  // Exercícios concluídos por semana: { semana: { "categoria-índice": true } }
+  const [doneByWeek, setDoneByWeek] = useState<Record<number, Record<string, boolean>>>(() => {
+    const v = readJSON<any>('ft_done_weeks', null);
+    if (v && typeof v === 'object') return v;
+    const old = readJSON<any>('ft_done', null); // formato antigo (sem semanas)
+    return old && typeof old === 'object' ? { 1: old } : {};
   });
+  const done: Record<string, boolean> = doneByWeek[week] || {};
+  const setDone = (v: Record<string, boolean>) => setDoneByWeek((prev) => ({ ...prev, [week]: v }));
 
   // Estados do Chat Coach
-  const [chat, setChat] = useState<Array<[string, string]>>(() => {
-    try {
-      return JSON.parse(storage.getItem('ft_chat')) || [
-        ['c', 'Olá! Sou o teu coach FitPlan. Pergunta-me o que quiseres sobre treino, corrida, nutrição ou recuperação.'],
-      ];
-    } catch {
-      return [['c', 'Olá! Sou o teu coach FitPlan. Pergunta-me o que quiseres sobre treino, corrida, nutrição ou recuperação.']];
-    }
+  const [chat, setChat] = useState<[string, string][]>(() => {
+    const v = readJSON<any>('ft_chat', null);
+    return Array.isArray(v) && v.length ? v : [['c', COACH_HELLO]];
   });
   const [chatInput, setChatInput] = useState<string>('');
   // Dados recolhidos no ecrã inicial
@@ -390,55 +374,103 @@ export default function FitPlanMobile({
   const [resetPending, setResetPending] = useState<boolean>(false);
 
   // ── ESTADOS STRAVA RUN TRACKER ──
-  const [runState, setRunState] = useState<'idle' | 'running' | 'paused' | 'finished'>('idle');
-  const [runDistance, setRunDistance] = useState<number>(0);
-  const [runSeconds, setRunSeconds] = useState<number>(0);
-  const [runElevation, setRunElevation] = useState<number>(0);
+  // Corrida que ficou a meio (app fechada durante a gravação) → recuperada em pausa
+  const [savedActive] = useState<any>(() => {
+    const v: any = loadActiveRun();
+    return v && v.id && v.startedAt ? v : null;
+  });
+  const [runState, setRunState] = useState<'idle' | 'running' | 'paused' | 'finished'>(savedActive ? 'paused' : 'idle');
+  const [runDistance, setRunDistance] = useState<number>(savedActive ? (savedActive.dist || 0) / 1000 : 0);
+  const [runSeconds, setRunSeconds] = useState<number>(savedActive?.movingSec || 0);
+  const [runElevation, setRunElevation] = useState<number>(Math.round(savedActive?.elevGain || 0));
   const [runCadence, setRunCadence] = useState<number>(168);
   const [runBpm, setRunBpm] = useState<number>(152);
-  const [runSplits, setRunSplits] = useState<Array<{ km: number; pace: string; elev: string }>>([]);
-  const [runTitle, setRunTitle] = useState<string>('Corrida com FitPlan Strava 🏃');
-  const [isSimulating, setIsSimulating] = useState<boolean>(true);
-  const [runHistory, setRunHistory] = useState<Array<any>>(() => {
-    try {
-      return JSON.parse(storage.getItem('ft_run_history')) || [
-        {
-          id: 'sample-1',
-          date: 'Ontem às 18:20',
-          title: 'Treino de Ritmo 5 km 🏃',
-          distance: '5.14',
-          time: '25:42',
-          pace: '5:00',
-          kcal: 350,
-          elev: '+38 m',
-        },
-      ];
-    } catch {
-      return [];
-    }
-  });
+  const [runSplits, setRunSplits] = useState<{ km: number; pace: string; elev: string }[]>(() =>
+    (savedActive?.splits || []).map((x: Split) => ({
+      km: x.km, pace: `${Math.floor(x.seconds / 60)}:${String(Math.round(x.seconds % 60)).padStart(2, '0')}`, elev: `+${Math.round(x.elev)} m`,
+    })));
+  const [runTitle, setRunTitle] = useState<string>(savedActive?.title || 'Corrida com FitPlan Strava 🏃');
+  const [isSimulating, setIsSimulating] = useState<boolean>(savedActive ? !!savedActive.isSimulated : true);
+  // Histórico de corridas (modelo único em src/lib/runs.ts). A corrida de exemplo foi removida.
+  const [runs, setRuns] = useState<Run[]>(() => loadRuns());
+  const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
+  const [gpsError, setGpsError] = useState<string>('');
+  const [finishedPoints, setFinishedPoints] = useState<RunPoint[]>([]);
+  // Corrida em curso (refs para não perder dados entre renders e callbacks do GPS)
+  const activeRef = useRef<{ id: string; startedAt: number; points: RunPoint[]; splits: Split[]; lastSplitSec: number; lastSplitElev: number; elevGain: number; refAlt: number | null; dist: number; } | null>(
+    savedActive
+      ? {
+          id: savedActive.id, startedAt: savedActive.startedAt, points: savedActive.points || [], splits: savedActive.splits || [],
+          lastSplitSec: savedActive.lastSplitSec || 0, lastSplitElev: savedActive.lastSplitElev || 0, elevGain: savedActive.elevGain || 0,
+          refAlt: savedActive.refAlt ?? null, dist: savedActive.dist || 0,
+        }
+      : null,
+  );
+  const secondsRef = useRef<number>(savedActive?.movingSec || 0);
+
+  // ── BACKEND (Supabase) ──
+  const [session, setSession] = useState<any>(null);
+  const [authReady, setAuthReady] = useState<boolean>(!cloud);
+  const [authView, setAuthView] = useState<'login' | 'register' | 'forgot' | 'recover'>('login');
+  const [authEmail, setAuthEmail] = useState<string>('');
+  const [authPass, setAuthPass] = useState<string>('');
+  const [authName, setAuthName] = useState<string>('');
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
+  const [authMsg, setAuthMsg] = useState<{ kind: 'err' | 'ok'; text: string } | null>(null);
+  const [activePlan, setActivePlan] = useState<plansSvc.ActivePlan | null>(() => readJSON('ft_plan_cache', null));
+  const [score, setScore] = useState<rankingSvc.Score | null>(() => readJSON('ft_score_cache', null));
+  const [leaderboard, setLeaderboard] = useState<rankingSvc.LeaderboardRow[]>(() => readJSON('ft_lb_cache', []));
+  const [pendingSync, setPendingSync] = useState<number>(0);
+  const [online, setOnline] = useState<boolean>(true);
+  const hydratedRef = useRef<boolean>(!cloud);
+  const uid: string | null = session?.user?.id ?? null;
 
   const mainRef = useRef<HTMLDivElement>(null);
   const toastTimeoutRef = useRef<any>(null);
 
   const isRunning = sport === 'Corrida';
-  const D = isRunning ? RUNNING_D : BASKETBALL_D;
-  const DAYS = isRunning ? RUNNING_DAYS : BASKETBALL_DAYS;
+  // Plano: vem do Supabase quando existe; sem ligação usa o modelo local equivalente.
+  const planOk = !!(activePlan && activePlan.sportName === sport && activePlan.D?.length);
+  const D = planOk ? activePlan.D : isRunning ? RUNNING_D : BASKETBALL_D;
+  const DAYS = planOk ? activePlan.DAYS : isRunning ? RUNNING_DAYS : BASKETBALL_DAYS;
   const ax = isRunning ? RUNNING_AX : BASKETBALL_AX;
-  const vals = isRunning ? RUNNING_VALS : BASKETBALL_VALS;
-  const LG = isRunning ? RUNNING_LG : BASKETBALL_LG;
   const ALL = D.reduce((a, s) => a + s.it.length, 0);
 
-  // Sincronização LocalStorage
+  // Atributos do radar: % de exercícios concluídos nesta semana que treinam cada atributo
+  // (atributo da categoria ou etiqueta do exercício). Sem dados inventados.
+  const axisKey = (a: string) => (a === 'Pace / Vel' ? 'Pace' : a);
+  const vals = ax.map((a) => {
+    const k = axisKey(a);
+    let total = 0, ok = 0;
+    D.forEach((cat, i) => cat.it.forEach((x, j) => {
+      const tag = typeof x[2] === 'string' ? x[2].replace(/\s*[+-][\d.]+$/, '') : '';
+      if (cat.g === k || tag === k) { total++; if (done[`${i}-${j}`]) ok++; }
+    }));
+    return total ? Math.round((99 * ok) / total) : 0;
+  });
+  const ovr = Math.round(vals.reduce((a, v) => a + v, 0) / (vals.length || 1));
+  const points = score?.total_points ?? 0;
+  const { level, xp } = rankingSvc.levelFromPoints(points);
+  const streak = score?.current_streak_days ?? 0;
+  const realRuns = runs.filter((r) => !r.isSimulated);
+
+  // Cache local (funciona offline). A sincronização com o Supabase é feita pela fila (sync.ts).
   useEffect(() => {
+    if (cloud && !uid) return; // sem sessão não se guarda nada (evita misturar dados de contas)
     try {
       storage.setItem('ft_name', JSON.stringify(name));
       storage.setItem('ft_sport', JSON.stringify(sport));
       storage.setItem('ft_lvl', String(lvl));
       storage.setItem('ft_eq', String(eq));
-      storage.setItem('ft_done', JSON.stringify(done));
+      storage.setItem('ft_done_weeks', JSON.stringify(doneByWeek));
+      storage.removeItem('ft_done');
       storage.setItem('ft_chat', JSON.stringify(chat));
-      storage.setItem('ft_run_history', JSON.stringify(runHistory));
+      storage.removeItem('ft_run_history');
+      saveRuns(runs);
+      writeJSON('ft_plan_cache', activePlan);
+      writeJSON('ft_score_cache', score);
+      writeJSON('ft_lb_cache', leaderboard);
+      if (uid) storage.setItem('ft_uid', uid);
       storage.setItem('ft_onboarded', onboarded ? '1' : '0');
       storage.setItem('ft_sports', JSON.stringify(sports));
       storage.setItem('ft_improve', JSON.stringify(improve));
@@ -450,13 +482,241 @@ export default function FitPlanMobile({
       storage.setItem('ft_sessmin', String(sessMin));
       storage.setItem('ft_limits', JSON.stringify(limits));
     } catch {}
-  }, [name, sport, lvl, eq, done, chat, runHistory, onboarded, sports, improve, age, weight, height, goal, days, sessMin, limits]);
+  }, [name, sport, lvl, eq, doneByWeek, chat, runs, activePlan, score, leaderboard, uid, onboarded, sports, improve, age, weight, height, goal, days, sessMin, limits]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setToastOn(true);
     if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
     toastTimeoutRef.current = setTimeout(() => setToastOn(false), 2400);
+  };
+
+  // ═════════════════════════════════════════════════════════════════════
+  // BACKEND: autenticação, carregamento dos dados da conta e sincronização
+  // (a lógica de dados está em src/lib/supabase/*; aqui só se liga à UI)
+  // ═════════════════════════════════════════════════════════════════════
+  const toNum = (v: string) => { const n = Number(String(v).replace(',', '.')); return v !== '' && isFinite(n) ? n : null; };
+  const clamp = (n: number | null, lo: number, hi: number) => (n === null ? null : n >= lo && n <= hi ? n : null);
+
+  const profilePayload = (onb = onboarded): syncSvc.ProfilePayload => ({
+    display_name: (name || 'Atleta').trim().slice(0, 40) || 'Atleta',
+    age: clamp(toNum(age), 10, 100),
+    weight_kg: clamp(toNum(weight), 20, 300),
+    height_cm: clamp(toNum(height), 100, 250),
+    onboarded: onb,
+    level: lvl,
+    equipment: eq,
+    goal: goal || null,
+    days_per_week: days,
+    session_minutes: sessMin,
+    limitations: limits.filter((l) => l !== 'Nenhuma'),
+  });
+
+  const refreshPending = () => setPendingSync(uid ? syncSvc.pendingOps(uid).length : 0);
+
+  // Envia a fila; se o plano mudou ou há novos pontos, volta a ler do servidor.
+  const runSync = async (userId = uid) => {
+    const sb = getSb();
+    if (!sb || !userId) return;
+    try {
+      const r = await syncSvc.flush(sb, userId);
+      setOnline(!r.offline);
+      if (r.planChanged) await loadPlan(userId);
+      if (r.sent > 0) await loadScore(userId);
+    } catch (e) {
+      console.warn('[FitPlan] sync', e);
+    } finally {
+      setPendingSync(syncSvc.pendingOps(userId).length);
+    }
+  };
+
+  const queue = (op: any) => {
+    if (!uid) return;
+    syncSvc.enqueue(uid, op);
+    refreshPending();
+    runSync();
+  };
+
+  const loadPlan = async (userId: string) => {
+    const sb = getSb();
+    const plan = await plansSvc.getActivePlan(sb, userId);
+    setActivePlan(plan);
+    if (plan) {
+      const comp = await progressSvc.getCompletions(sb, plan);
+      // mantém marcações ainda por enviar (offline)
+      const pend = syncSvc.pendingOps(userId).filter((o: any) => o.type === 'completion');
+      pend.forEach((o: any) => { (comp[o.week] ||= {})[o.key] = o.done; if (!o.done) delete comp[o.week][o.key]; });
+      setDoneByWeek(comp);
+    }
+    return plan;
+  };
+
+  const loadScore = async (userId: string) => {
+    const sb = getSb();
+    try {
+      const [sc, lb] = await Promise.all([rankingSvc.getMyScore(sb, userId), rankingSvc.getLeaderboard(sb, 20)]);
+      setScore(sc);
+      setLeaderboard(lb);
+    } catch (e) { console.warn('[FitPlan] ranking', e); }
+  };
+
+  // Carrega todos os dados da conta para a interface.
+  const hydrate = async (user: any) => {
+    const sb = getSb();
+    if (!sb || !user) return;
+    // Outro utilizador neste dispositivo → limpa a cache local do anterior
+    const prevUid = storage.getItem('ft_uid');
+    if (prevUid && prevUid !== user.id) {
+      clearAppCache();
+      setRuns([]); setDoneByWeek({}); setActivePlan(null); setScore(null); setLeaderboard([]);
+      setChat([['c', COACH_HELLO]]);
+    }
+    storage.setItem('ft_uid', user.id);
+    try {
+      await runSync(user.id); // primeiro envia o que ficou pendente offline
+      const [prof, prefs, us] = await Promise.all([
+        profileSvc.getProfile(sb, user.id),
+        profileSvc.getPreferences(sb, user.id),
+        sportsSvc.getUserSports(sb, user.id),
+      ]);
+      setOnline(true);
+      if (prof.onboarded) {
+        setName(prof.display_name);
+        setAge(prof.age != null ? String(prof.age) : '');
+        setWeight(prof.weight_kg != null ? String(prof.weight_kg) : '');
+        setHeight(prof.height_cm != null ? String(prof.height_cm) : '');
+        setLvl(prefs.level);
+        setEq(prefs.equipment);
+        setGoal(prefs.goal || GOALS[0]);
+        setDays(prefs.days_per_week);
+        setSessMin(prefs.session_minutes);
+        setLimits(prefs.limitations || []);
+        if (us.sports.length) setSports(us.sports);
+        setImprove(us.improve || {});
+        if (us.primary) setSport(us.primary);
+        setOnboarded(true);
+      } else {
+        // conta nova: o onboarding é pré-preenchido com o nome do registo
+        if (!name || name === 'Tito') setName(prof.display_name);
+        setOnboarded(false);
+        setObStep(0);
+      }
+      if (prof.onboarded) await loadPlan(user.id);
+
+      const [remoteRuns] = await Promise.all([runsSvc.listRuns(sb, user.id, 50), loadScore(user.id)]);
+      const pendingRunIds = new Set(syncSvc.pendingOps(user.id).filter((o: any) => o.type === 'run').map((o: any) => o.run.id));
+      setRuns((local) => {
+        const notSynced = local.filter((r) => pendingRunIds.has(r.id) && !remoteRuns.some((x) => x.id === r.id));
+        return [...notSynced, ...remoteRuns].sort((a, b) => b.startedAt - a.startedAt);
+      });
+
+      const convId = await chatSvc.getOrCreateConversation(sb, user.id);
+      const msgs = await chatSvc.listMessages(sb, convId);
+      if (msgs.length) setChat([['c', COACH_HELLO], ...msgs.map((m: any) => [m.role === 'user' ? 'u' : 'c', m.content] as [string, string])]);
+    } catch (e) {
+      console.warn('[FitPlan] hydrate', e);
+      setOnline(false);
+      showToast('Sem ligação: a usar os dados guardados no dispositivo');
+    } finally {
+      hydratedRef.current = true;
+      setPendingSync(syncSvc.pendingOps(user.id).length);
+    }
+  };
+
+  // Sessão: arranque (sessão guardada), login, logout e recuperação de palavra-passe.
+  // Nota: não se fazem pedidos ao Supabase diretamente dentro do callback (recomendação
+  // da biblioteca), por isso o carregamento é adiado com setTimeout.
+  const sessionUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    const sb = getSb();
+    if (!sb) return;
+    const off = authSvc.onAuthChange(sb, (event, s) => {
+      if (event === 'PASSWORD_RECOVERY') { setAuthView('recover'); setAuthMsg(null); }
+      const newUid = s?.user?.id ?? null;
+      if ((event === 'INITIAL_SESSION' || event === 'SIGNED_IN') && newUid && newUid !== sessionUidRef.current) {
+        const user = s.user;
+        setTimeout(() => hydrate(user), 0);
+      }
+      if (event === 'SIGNED_OUT') hydratedRef.current = false;
+      sessionUidRef.current = newUid;
+      setSession(s);
+      setAuthReady(true);
+    });
+    return () => off();
+  }, []);
+
+  // Reenvio automático quando a ligação volta e a cada minuto
+  useEffect(() => {
+    if (!uid) return;
+    const onOnline = () => runSync(uid);
+    if (typeof window !== 'undefined') window.addEventListener('online', onOnline);
+    const t = setInterval(() => { if (syncSvc.pendingOps(uid).length) runSync(uid); }, 60000);
+    return () => {
+      if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
+      clearInterval(t);
+    };
+  }, [uid]);
+
+  // Alterações ao perfil/preferências → fila (com atraso para não enviar a cada tecla)
+  useEffect(() => {
+    if (!uid || !hydratedRef.current || !onboarded) return;
+    const t = setTimeout(() => queue({ type: 'profile', data: profilePayload(true) }), 1200);
+    return () => clearTimeout(t);
+  }, [uid, onboarded, name, age, weight, height, lvl, eq, goal, days, sessMin, limits]);
+
+  const handleAuth = async () => {
+    const sb = getSb();
+    if (!sb) return;
+    setAuthMsg(null);
+    if (authView !== 'recover' && !/^\S+@\S+\.\S+$/.test(authEmail.trim())) { setAuthMsg({ kind: 'err', text: 'Escreve um email válido.' }); return; }
+    if ((authView === 'login' || authView === 'register' || authView === 'recover') && authPass.length < 6) {
+      setAuthMsg({ kind: 'err', text: 'A palavra-passe tem de ter pelo menos 6 caracteres.' }); return;
+    }
+    setAuthBusy(true);
+    try {
+      if (authView === 'login') {
+        const r = await authSvc.signIn(sb, authEmail, authPass);
+        if (!r.ok) setAuthMsg({ kind: 'err', text: r.error });
+        else setAuthPass('');
+      } else if (authView === 'register') {
+        const r = await authSvc.signUp(sb, authEmail, authPass, authName || name);
+        if (!r.ok) setAuthMsg({ kind: 'err', text: r.error });
+        else if (r.needsConfirmation) { setAuthView('login'); setAuthMsg({ kind: 'ok', text: 'Conta criada! Confirma o email que te enviámos e depois entra.' }); }
+        else setAuthPass('');
+      } else if (authView === 'forgot') {
+        const r = await authSvc.requestPasswordReset(sb, authEmail);
+        setAuthMsg(r.ok ? { kind: 'ok', text: 'Se o email existir, vais receber uma ligação para definir uma nova palavra-passe.' } : { kind: 'err', text: r.error });
+      } else if (authView === 'recover') {
+        const r = await authSvc.updatePassword(sb, authPass);
+        if (r.ok) { setAuthView('login'); setAuthPass(''); showToast('Palavra-passe atualizada'); }
+        else setAuthMsg({ kind: 'err', text: r.error });
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    const sb = getSb();
+    if (!sb) return;
+    if (uid && syncSvc.pendingOps(uid).length) {
+      await runSync(uid);
+      const left = syncSvc.pendingOps(uid).length;
+      if (left) {
+        const msg = `Há ${left} alteração(ões) por sincronizar. Se saíres agora, perdem-se. Sair mesmo assim?`;
+        const ok = confirmAction ? await confirmAction(msg) : (typeof window !== 'undefined' ? window.confirm(msg) : true);
+        if (!ok) return;
+        syncSvc.dropUserOps(uid);
+      }
+    }
+    await authSvc.signOut(sb);
+    clearAppCache();
+    hydratedRef.current = false;
+    setRuns([]); setDoneByWeek({}); setActivePlan(null); setScore(null); setLeaderboard([]);
+    setChat([['c', COACH_HELLO]]);
+    setName(''); setSports([]); setImprove({}); setAge(''); setWeight(''); setHeight('');
+    setOnboarded(false); setObStep(0); setTab(0); setDay(null);
+    setAuthView('login'); setAuthMsg(null);
   };
 
   const cnt = (i: number) => D[i].it.filter((_, j) => done[`${i}-${j}`]).length;
@@ -471,39 +731,53 @@ export default function FitPlanMobile({
     if (next && newTot === ALL) {
       showToast('Treino concluído. Bom trabalho! 🏆');
     }
+    queue({ type: 'completion', key: k, week, done: next, planId: planOk ? activePlan.planId : null });
   };
 
   // ── LOOP DO CRONÓMETRO E GPS STRAVA ──
+  // Os dados da corrida em curso vivem em activeRef (distância em metros, pontos GPS,
+  // splits) e são gravados no dispositivo a cada 10 s, para não se perderem sem rede.
+  const paceStr = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}`;
+  const showSplits = (list: Split[]) =>
+    setRunSplits(list.map((x) => ({ km: x.km, pace: paceStr(x.seconds), elev: `+${Math.round(x.elev)} m` })));
+
+  const closeSplits = (a: NonNullable<typeof activeRef.current>) => {
+    let added = false;
+    while (Math.floor(a.dist / 1000) > a.splits.length) {
+      const km = a.splits.length + 1;
+      const seconds = Math.max(1, secondsRef.current - a.lastSplitSec);
+      a.splits.push({ km, seconds, elev: Math.max(0, a.elevGain - a.lastSplitElev) });
+      a.lastSplitSec = secondsRef.current;
+      a.lastSplitElev = a.elevGain;
+      showToast(`🔔 Km ${km} alcançado! Pace: ${paceStr(seconds)} /km ⚡`);
+      added = true;
+    }
+    if (added) showSplits(a.splits);
+  };
+
+  const persistActive = () => {
+    const a = activeRef.current;
+    if (a) saveActiveRun({ ...a, movingSec: secondsRef.current, isSimulated: isSimulating, title: runTitle } as any);
+  };
+
   useEffect(() => {
     let interval: any = null;
     if (runState === 'running') {
       interval = setInterval(() => {
-        setRunSeconds((s) => s + 1);
-
-        if (isSimulating) {
-          // Incrementa distância (~0.0033 km/s = ~5:03/km)
-          setRunDistance((d) => {
-            const nextD = Number((d + 0.0033).toFixed(3));
-            const prevKm = Math.floor(d);
-            const nextKm = Math.floor(nextD);
-
-            if (nextKm > prevKm && nextKm >= 1) {
-              const splitSec = 295 + Math.floor(Math.random() * 20) - 10;
-              const paceStr = `${Math.floor(splitSec / 60)}:${String(splitSec % 60).padStart(2, '0')}`;
-              setRunSplits((prev) => [
-                ...prev,
-                { km: nextKm, pace: paceStr, elev: `+${Math.floor(nextKm * 9)} m` },
-              ]);
-              showToast(`🔔 Km ${nextKm} alcançado! Pace: ${paceStr} /km ⚡`);
-            }
-            return nextD;
-          });
-
-          // Flutuações biométricas realistas
+        secondsRef.current += 1;
+        setRunSeconds(secondsRef.current);
+        const a = activeRef.current;
+        if (isSimulating && a) {
+          // Modo simulação: ~3,3 m/s (≈5:03/km). A corrida fica marcada como simulada.
+          a.dist = Math.round((a.dist + 3.3) * 10) / 10;
+          if (Math.random() > 0.85) a.elevGain += 1;
+          setRunDistance(a.dist / 1000);
+          setRunElevation(Math.round(a.elevGain));
+          closeSplits(a);
           setRunCadence(166 + Math.floor(Math.random() * 6));
           setRunBpm(150 + Math.floor(Math.random() * 8));
-          setRunElevation((e) => e + (Math.random() > 0.85 ? 1 : 0));
         }
+        if (secondsRef.current % 10 === 0) persistActive();
       }, 1000);
     }
     return () => {
@@ -511,23 +785,48 @@ export default function FitPlanMobile({
     };
   }, [runState, isSimulating]);
 
-  // GPS Real com Geolocation API
+  // GPS real (Geolocation API): guarda cada ponto, distância, elevação e splits
   useEffect(() => {
     let watchId: number | null = null;
     if (runState === 'running' && !isSimulating && typeof navigator !== 'undefined' && navigator.geolocation) {
-      let lastPos: { lat: number; lng: number } | null = null;
+      const a0 = activeRef.current;
+      if (a0 && a0.points.length) (a0 as any).skipNext = true; // não somar o que se andou em pausa
       watchId = navigator.geolocation.watchPosition(
         (pos) => {
-          const { latitude, longitude } = pos.coords;
-          if (lastPos) {
-            const delta = haversineDistance(lastPos.lat, lastPos.lng, latitude, longitude);
-            if (delta > 0.001) {
-              setRunDistance((prev) => Number((prev + delta).toFixed(3)));
+          const a: any = activeRef.current;
+          if (!a) return;
+          const { latitude, longitude, altitude, accuracy } = pos.coords;
+          setGpsAccuracy(accuracy ?? null);
+          setGpsError('');
+          if (accuracy != null && accuracy > MAX_ACCURACY_M) return;
+          const pt: RunPoint = {
+            seq: a.points.length, t: pos.timestamp || Date.now(), latitude, longitude,
+            altitude: altitude ?? null, accuracy: accuracy ?? null,
+          };
+          const last = a.points[a.points.length - 1];
+          if (last && !a.skipNext) {
+            const d = distanceMeters(last, pt);
+            if (d < 2) return; // ruído do GPS parado
+            a.dist += d;
+          }
+          a.skipNext = false;
+          a.points.push(pt);
+          if (pt.altitude != null) {
+            if (a.refAlt == null) a.refAlt = pt.altitude;
+            else {
+              const dz = pt.altitude - a.refAlt;
+              if (dz >= 2) { a.elevGain += dz; a.refAlt = pt.altitude; }
+              else if (dz <= -2) a.refAlt = pt.altitude;
             }
           }
-          lastPos = { lat: latitude, lng: longitude };
+          setRunDistance(a.dist / 1000);
+          setRunElevation(Math.round(a.elevGain));
+          closeSplits(a);
         },
-        (err) => console.warn('GPS Error', err),
+        (err) => {
+          console.warn('GPS Error', err);
+          setGpsError(err.code === 1 ? 'Permissão de localização negada' : 'Sem sinal GPS');
+        },
         { enableHighAccuracy: true, maximumAge: 1000 }
       );
     }
@@ -538,21 +837,21 @@ export default function FitPlanMobile({
     };
   }, [runState, isSimulating]);
 
-  // Concluir Corrida e Gravar
-  const handleSaveRun = () => {
-    const newRun = {
-      id: Date.now().toString(),
-      date: 'Hoje às ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      title: runTitle || 'Corrida Strava 🏃',
-      distance: runDistance.toFixed(2),
-      time: formatTime(runSeconds),
-      pace: formatPace(runSeconds, runDistance),
-      kcal: Math.round(runDistance * 68),
-      elev: `+${Math.max(14, runElevation)} m`,
-      splits: runSplits,
+  const startRun = () => {
+    activeRef.current = {
+      id: uuid(), startedAt: Date.now(), points: [], splits: [], lastSplitSec: 0, lastSplitElev: 0,
+      elevGain: 0, refAlt: null, dist: 0,
     };
-    setRunHistory((prev) => [newRun, ...prev]);
-    showToast('🏆 Corrida guardada no teu perfil Strava!');
+    secondsRef.current = 0;
+    setRunSeconds(0); setRunDistance(0); setRunElevation(0); setRunSplits([]); setGpsAccuracy(null); setGpsError('');
+    setRunState('running');
+    persistActive();
+  };
+
+  const resetRun = () => {
+    activeRef.current = null;
+    secondsRef.current = 0;
+    saveActiveRun(null);
     setRunState('idle');
     setRunDistance(0);
     setRunSeconds(0);
@@ -560,23 +859,59 @@ export default function FitPlanMobile({
     setRunSplits([]);
   };
 
+  // Concluir Corrida e Gravar (no dispositivo + fila de envio para o Supabase)
+  const handleSaveRun = () => {
+    const a = activeRef.current;
+    const distanceM = a ? a.dist : runDistance * 1000;
+    const run: Run = {
+      id: a?.id || uuid(),
+      title: (runTitle || 'Corrida').trim(),
+      startedAt: a?.startedAt || Date.now() - runSeconds * 1000,
+      endedAt: Date.now(),
+      distanceM,
+      movingSec: runSeconds,
+      elevGain: a ? a.elevGain : runElevation,
+      kcal: estimateKcal(distanceM / 1000, toNum(weight)),
+      isSimulated: isSimulating,
+      points: a?.points || [],
+      splits: a?.splits || [],
+      synced: false,
+    };
+    setRuns((prev) => [run, ...prev]);
+    queue({ type: 'run', run });
+    showToast(run.isSimulated ? '🏃 Corrida simulada guardada (não conta para o ranking)' : '🏆 Corrida guardada no teu histórico!');
+    resetRun();
+  };
+
   const handleAsk = (q: string) => {
     if (!q.trim()) return;
-    const newChat: Array<[string, string]> = [...chat, ['u', q.trim()]];
+    const newChat: [string, string][] = [...chat, ['u', q.trim()]];
     setChat(newChat);
     setChatInput('');
 
+    queue({ type: 'chat', msgId: uuid(), role: 'user', content: q.trim() });
+
+    // As respostas do coach são predefinidas (não existe IA ligada).
+    const reply =
+      R[q] ||
+      `Boa pergunta! Para o teu nível e modalidade (${sport}), foca-te em execução controlada e hidratação frequente.`;
+    queue({ type: 'chat', msgId: uuid(), role: 'coach', content: reply });
     setTimeout(() => {
-      const reply =
-        R[q] ||
-        `Boa pergunta! Para o teu nível e modalidade (${sport}), foca-te em execução controlada e hidratação frequente.`;
       setChat((prev) => [...prev, ['c', reply]]);
     }, 550);
   };
 
   // Apaga tudo e volta ao ecrã inicial para criar um plano novo
   const wipeAll = () => {
-    try { storage.clear(); } catch {}
+    if (uid) {
+      // Com conta: recomeça o onboarding. O histórico (corridas, planos antigos) fica na conta.
+      queue({ type: 'profile', data: profilePayload(false) });
+      const keepUid = uid;
+      clearAppCache();
+      storage.setItem('ft_uid', keepUid);
+    } else {
+      clearAppCache();
+    }
     setName('');
     setSports([]);
     setImprove({});
@@ -590,15 +925,11 @@ export default function FitPlanMobile({
     setObStep(0);
     setSport('Basquetebol');    setLvl(2);
     setEq(0);
-    setDone({});
-    setChat([['c', 'Olá! Sou o teu coach FitPlan. Pergunta-me o que quiseres sobre treino, corrida, nutrição ou recuperação.']]);
+    setDoneByWeek({});
+    setActivePlan(null);
     setChatInput('');
-    setRunHistory([]);
-    setRunState('idle');
-    setRunDistance(0);
-    setRunSeconds(0);
-    setRunElevation(0);
-    setRunSplits([]);
+    if (!uid) { setRuns([]); setChat([['c', COACH_HELLO]]); }
+    resetRun();
     setWeek(1);
     setTab(0);
     setDay(null);
@@ -629,8 +960,15 @@ export default function FitPlanMobile({
 
   const handleCreatePlan = () => {
     if (!name.trim()) setName('Atleta');
-    if (sports.length) setSport(sports[0]);
-    setDone({});
+    const primary = sports.length ? sports[0] : sport;
+    if (sports.length) setSport(primary);
+    setDoneByWeek({});
+    if (uid) {
+      // Ordem importa: perfil → modalidades → plano (o servidor arquiva o plano anterior)
+      queue({ type: 'profile', data: { ...profilePayload(true), display_name: (name || 'Atleta').trim().slice(0, 40) || 'Atleta' } });
+      queue({ type: 'sports', data: { sports: sports.length ? sports : [primary], primary, improve } });
+      queue({ type: 'createPlan', sport: primary });
+    }
     setOnboarded(true);
     setTab(0);
     setDay(null);
@@ -638,8 +976,11 @@ export default function FitPlanMobile({
   };
 
   const handleWipe = async () => {
+    const wipeMsg = uid
+      ? 'Queres recomeçar? Vais repetir o questionário e criar um plano novo. O histórico de corridas e os planos anteriores ficam guardados na tua conta.'
+      : 'Queres mesmo recomeçar? Os dados e o plano atuais serão apagados deste dispositivo e vais criar um plano novo.';
     if (confirmAction) {
-      const ok = await confirmAction('Queres mesmo sair? Os dados e o plano atuais serão apagados e vais criar um plano novo.');
+      const ok = await confirmAction(wipeMsg);
       if (ok) wipeAll();
       return;
     }
@@ -701,7 +1042,7 @@ export default function FitPlanMobile({
           </div>
           <div className="streak">
             <Icon name="fire" size={16} />
-            0 dias
+            {streak} {streak === 1 ? 'dia' : 'dias'}
           </div>
         </div>
 
@@ -746,7 +1087,7 @@ export default function FitPlanMobile({
                 STRAVA GPS TRACKER
               </small>
               <span style={{ fontSize: 11, background: 'rgba(0,0,0,0.3)', padding: '3px 8px', borderRadius: 99, fontWeight: 700 }}>
-                GPS Forte 🟢
+                {isSimulating ? 'Modo Demo' : 'GPS real'}
               </span>
             </div>
             <h2 style={{ color: '#fff' }}>
@@ -933,6 +1274,10 @@ export default function FitPlanMobile({
   // ── VISTA STRAVA GPS RUN TRACKER (SISTEMA DE CORRIDA ESTILO STRAVA) ──
   const renderRunTracker = () => {
     const [rx, ry] = getRunnerCoordinates();
+    const realRoute = !isSimulating ? routeToSvg(finishedPoints, 320, 165) : [];
+    const gpsSupported = typeof navigator !== 'undefined' && !!navigator.geolocation;
+    const prevBest = Math.max(0, ...realRuns.map((r) => r.distanceM));
+    const isBest = !isSimulating && runDistance >= 0.1 && runDistance * 1000 > prevBest;
     const fullPathStr = ROUTE_PTS.map((p) => p.join(',')).join(' ');
     const traveledPathStr = getTraveledPolyline();
 
@@ -956,27 +1301,47 @@ export default function FitPlanMobile({
               onChange={(e) => setRunTitle(e.target.value)}
               style={{ fontSize: 18, fontWeight: 800, background: 'transparent', border: 'none', borderBottom: '1px solid var(--line)', borderRadius: 0, padding: '4px 0', height: 'auto', marginBottom: 12, color: '#fff' }}
             />
-            <small className="mu">Hoje às {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · Lisboa, Portugal</small>
+            <small className="mu">Hoje às {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · {isSimulating ? 'Corrida simulada (Demo)' : 'GPS real'}</small>
 
             {/* Mapa Preview */}
             <div style={{ margin: '14px 0', borderRadius: 16, overflow: 'hidden', border: '1px solid var(--line)' }}>
               <svg viewBox="0 0 320 180" width="100%" height="150" style={{ background: '#070C1E', display: 'block' }}>
                 <path d="M0,40 Q160,20 320,60 L320,180 L0,180 Z" fill="rgba(127,168,255,0.05)" />
-                <polyline points={fullPathStr} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="3" />
-                <polyline points={fullPathStr} fill="none" stroke="var(--strava)" strokeWidth="4" strokeLinecap="round" />
-                <circle cx={ROUTE_PTS[0][0]} cy={ROUTE_PTS[0][1]} r="6" fill="#10B981" stroke="#fff" strokeWidth="2" />
-                <circle cx={ROUTE_PTS[ROUTE_PTS.length - 1][0]} cy={ROUTE_PTS[ROUTE_PTS.length - 1][1]} r="6" fill="var(--strava)" stroke="#fff" strokeWidth="2" />
+                {realRoute.length >= 2 ? (
+                  <>
+                    <polyline points={realRoute.map((p) => p.join(',')).join(' ')} fill="none" stroke="var(--strava)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+                    <circle cx={realRoute[0][0]} cy={realRoute[0][1]} r="6" fill="#10B981" stroke="#fff" strokeWidth="2" />
+                    <circle cx={realRoute[realRoute.length - 1][0]} cy={realRoute[realRoute.length - 1][1]} r="6" fill="var(--strava)" stroke="#fff" strokeWidth="2" />
+                  </>
+                ) : (
+                  <>
+                    <polyline points={fullPathStr} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="3" />
+                    <polyline points={fullPathStr} fill="none" stroke="var(--strava)" strokeWidth="4" strokeLinecap="round" />
+                    <circle cx={ROUTE_PTS[0][0]} cy={ROUTE_PTS[0][1]} r="6" fill="#10B981" stroke="#fff" strokeWidth="2" />
+                    <circle cx={ROUTE_PTS[ROUTE_PTS.length - 1][0]} cy={ROUTE_PTS[ROUTE_PTS.length - 1][1]} r="6" fill="var(--strava)" stroke="#fff" strokeWidth="2" />
+                    <text x="160" y="172" textAnchor="middle" fill="var(--mu)" fontSize="9">{isSimulating ? 'Percurso ilustrativo (simulação)' : 'Sem pontos GPS suficientes'}</text>
+                  </>
+                )}
               </svg>
             </div>
 
-            {/* Banner PR Strava */}
-            <div style={{ background: 'rgba(252,82,0,0.15)', border: '1px solid var(--strava)', borderRadius: 12, padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-              <span style={{ fontSize: 24 }}>🏆</span>
-              <div>
-                <b style={{ color: 'var(--strava)', fontSize: 13 }}>Recorde Pessoal nos 5 km!</b>
-                <div style={{ fontSize: 11, color: 'var(--mu)' }}>Parabéns! Superaste a tua melhor marca anterior em 14 segundos.</div>
+            {/* Banner de recorde: só aparece se for mesmo a maior distância real registada */}
+            {isBest && (
+              <div style={{ background: 'rgba(252,82,0,0.15)', border: '1px solid var(--strava)', borderRadius: 12, padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
+                <span style={{ fontSize: 24 }}>🏆</span>
+                <div>
+                  <b style={{ color: 'var(--strava)', fontSize: 13 }}>{prevBest > 0 ? 'Nova maior distância!' : 'Primeira corrida registada!'}</b>
+                  <div style={{ fontSize: 11, color: 'var(--mu)' }}>
+                    {prevBest > 0 ? `Superaste a tua melhor marca anterior (${(prevBest / 1000).toFixed(2)} km).` : 'A partir de agora já tens um histórico para comparar.'}
+                  </div>
+                </div>
               </div>
-            </div>
+            )}
+            {isSimulating && (
+              <div style={{ background: 'var(--s2)', border: '1px solid var(--line)', borderRadius: 12, padding: '10px 12px', fontSize: 12, color: 'var(--mu)', marginBottom: 16 }}>
+                ⚡ Corrida simulada (modo Demo): fica no histórico marcada como Demo e não conta para o ranking.
+              </div>
+            )}
 
             {/* Métricas Principais */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, textAlign: 'center' }}>
@@ -994,31 +1359,26 @@ export default function FitPlanMobile({
               </div>
               <div style={{ background: 'var(--bg)', padding: 12, borderRadius: 14 }}>
                 <small className="mu">CALORIAS</small>
-                <b style={{ display: 'block', fontSize: 22, color: 'var(--coral)', marginTop: 2 }}>{Math.round(runDistance * 68)} kcal</b>
+                <b style={{ display: 'block', fontSize: 22, color: 'var(--coral)', marginTop: 2 }}>{estimateKcal(runDistance, toNum(weight))} kcal</b>
               </div>
             </div>
 
             {/* Ganho RPG */}
             <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--line)', display: 'flex', justifyContent: 'space-around', fontSize: 12 }}>
-              <span style={{ color: 'var(--lime)', fontWeight: 700 }}>⚡ +1.2 Pace & Vel</span>
-              <span style={{ color: 'var(--coral)', fontWeight: 700 }}>🫀 +1.5 Resistência</span>
-              <span style={{ color: 'var(--ice)', fontWeight: 700 }}>+150 XP</span>
+              <span style={{ color: 'var(--lime)', fontWeight: 700 }}>{runSplits.length} {runSplits.length === 1 ? 'parcial' : 'parciais'}</span>
+              <span style={{ color: 'var(--coral)', fontWeight: 700 }}>+{runElevation} m elev.</span>
+              <span style={{ color: 'var(--ice)', fontWeight: 700 }}>{isSimulating ? '0 pts (Demo)' : `+${Math.floor(runDistance) * 10} pts`}</span>
             </div>
           </div>
 
           {/* Botões de Ação */}
           <button className="cta alt" style={{ marginTop: 16, background: 'var(--strava)' }} onClick={handleSaveRun}>
-            Guardar no Feed Strava 🏃
+            Guardar corrida 🏃
           </button>
           <button
             className="danger"
             style={{ marginTop: 10 }}
-            onClick={() => {
-              setRunState('idle');
-              setRunDistance(0);
-              setRunSeconds(0);
-              setRunSplits([]);
-            }}
+            onClick={resetRun}
           >
             Descartar Corrida
           </button>
@@ -1042,6 +1402,7 @@ export default function FitPlanMobile({
             className="pill"
             style={{ background: isSimulating ? 'rgba(252,82,0,0.18)' : 'var(--s2)', color: isSimulating ? 'var(--strava)' : 'var(--mu)', border: '1px solid var(--line)' }}
             onClick={() => {
+              if (runState !== 'idle') { showToast('Termina a corrida antes de mudar de modo'); return; }
               setIsSimulating(!isSimulating);
               showToast(!isSimulating ? '⚡ Modo Simulação Ativado' : '📍 GPS Real Ativado');
             }}
@@ -1096,7 +1457,7 @@ export default function FitPlanMobile({
           {/* Badge de sinal GPS */}
           <div style={{ position: 'absolute', top: 10, left: 12, background: 'rgba(10,17,40,0.85)', backdropFilter: 'blur(8px)', border: '1px solid var(--line)', borderRadius: 99, padding: '4px 10px', fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10B981' }} />
-            GPS: Ótimo (±3m)
+            {isSimulating ? 'Modo Demo (simulação)' : !gpsSupported ? 'GPS indisponível neste dispositivo' : gpsError ? gpsError : gpsAccuracy != null ? `GPS: ±${Math.round(gpsAccuracy)} m` : runState === 'running' ? 'GPS: a procurar…' : 'GPS real'}
           </div>
 
           <div style={{ position: 'absolute', top: 10, right: 12, background: 'rgba(10,17,40,0.85)', backdropFilter: 'blur(8px)', border: '1px solid var(--line)', borderRadius: 99, padding: '4px 10px', fontSize: 11, color: 'var(--mu)' }}>
@@ -1134,7 +1495,7 @@ export default function FitPlanMobile({
           <div>
             <small className="mu" style={{ textTransform: 'uppercase', fontSize: 10, fontWeight: 700 }}>CALORIAS</small>
             <b style={{ display: 'block', fontSize: 21, color: 'var(--coral)', marginTop: 4 }}>
-              {Math.round(runDistance * 68)}
+              {estimateKcal(runDistance, toNum(weight))}
             </b>
             <small className="mu" style={{ fontSize: 10 }}>kcal</small>
           </div>
@@ -1163,12 +1524,12 @@ export default function FitPlanMobile({
               className="cta"
               style={{ background: 'linear-gradient(135deg, #FC5200 0%, #FF6B5B 100%)', color: '#fff', fontSize: 16, height: 56, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, boxShadow: '0 8px 24px rgba(252,82,0,0.4)' }}
               onClick={() => {
-                setRunState('running');
-                showToast('🚀 Corrida iniciada! Boa prova!');
+                startRun();
+                showToast(isSimulating ? '⚡ Corrida simulada iniciada (Demo)' : '🚀 Corrida iniciada! Boa prova!');
               }}
             >
               <Icon name="play" size={20} />
-              INICIAR CORRIDA STRAVA
+              {isSimulating ? 'INICIAR SIMULAÇÃO' : 'INICIAR CORRIDA'}
             </button>
           )}
 
@@ -1203,6 +1564,7 @@ export default function FitPlanMobile({
                 className="cta"
                 style={{ flex: 1, background: 'var(--coral)', color: '#fff', marginTop: 0, height: 54, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
                 onClick={() => {
+                  setFinishedPoints([...(activeRef.current?.points || [])]);
                   setRunState('finished');
                 }}
               >
@@ -1234,27 +1596,37 @@ export default function FitPlanMobile({
         {/* HISTÓRICO DE CORRIDAS GUARDADAS */}
         {runState === 'idle' && (
           <div style={{ marginTop: 22 }}>
-            <h2>Histórico de Corridas Strava</h2>
-            <small>{runHistory.length} atividades gravadas</small>
+            <h2>Histórico de Corridas</h2>
+            <small>{runs.length} {runs.length === 1 ? 'atividade gravada' : 'atividades gravadas'}{realRuns.length !== runs.length ? ` · ${runs.length - realRuns.length} em modo Demo` : ''}</small>
+            {runs.length === 0 && (
+              <p className="mu" style={{ marginTop: 10 }}>Ainda não gravaste nenhuma corrida.</p>
+            )}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
-              {runHistory.map((h, i) => (
-                <div key={i} className="card" style={{ marginTop: 0, padding: 14 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                    <div>
-                      <b style={{ fontSize: 14 }}>{h.title}</b>
-                      <small className="mu" style={{ display: 'block', marginTop: 2 }}>{h.date}</small>
+              {runs.map((h) => {
+                const km = h.distanceM / 1000;
+                const pending = uid && syncSvc.pendingOps(uid).some((o: any) => o.type === 'run' && o.run.id === h.id);
+                return (
+                  <div key={h.id} className="card" style={{ marginTop: 0, padding: 14 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                      <div>
+                        <b style={{ fontSize: 14 }}>{h.title}</b>
+                        <small className="mu" style={{ display: 'block', marginTop: 2 }}>
+                          {formatRunDate(h.startedAt)}{h.isSimulated ? ' · ⚡ Demo' : ' · 📍 GPS'}{pending ? ' · ⏳ por sincronizar' : ''}
+                        </small>
+                      </div>
+                      <span className="pill" style={{ background: 'rgba(252,82,0,0.15)', color: 'var(--strava)' }}>
+                        {km.toFixed(2)} km
+                      </span>
                     </div>
-                    <span className="pill" style={{ background: 'rgba(252,82,0,0.15)', color: 'var(--strava)' }}>
-                      {h.distance} km
-                    </span>
+                    <div style={{ display: 'flex', gap: 16, marginTop: 10, fontSize: 12 }}>
+                      <div><span className="mu">Tempo:</span> <b>{formatTime(h.movingSec)}</b></div>
+                      <div><span className="mu">Pace:</span> <b style={{ color: 'var(--lime)' }}>{formatPace(h.movingSec, km)} /km</b></div>
+                      <div><span className="mu">Cal:</span> <b>{h.kcal}</b></div>
+                      {h.elevGain > 0 && <div><span className="mu">Elev:</span> <b>+{Math.round(h.elevGain)} m</b></div>}
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 16, marginTop: 10, fontSize: 12 }}>
-                    <div><span className="mu">Tempo:</span> <b>{h.time}</b></div>
-                    <div><span className="mu">Pace:</span> <b style={{ color: 'var(--lime)' }}>{h.pace} /km</b></div>
-                    <div><span className="mu">Cal:</span> <b>{h.kcal}</b></div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -1293,14 +1665,11 @@ export default function FitPlanMobile({
       );
     });
 
-    const leaderboard = [
-      LG[0],
-      LG[1],
-      LG[2],
-      [`${name} (tu)`, 'A tua cidade', 0, isRunning ? 80 : 78],
-      LG[4],
-      LG[5],
-    ];
+    // Classificação real (Supabase). Sem conta: mostra apenas o próprio utilizador.
+    const board = uid && leaderboard.length
+      ? leaderboard.map((r) => ({ rank: r.rank, name: r.is_me ? `${r.display_name} (tu)` : r.display_name, me: r.is_me, streak: r.current_streak_days, pts: r.total_points }))
+      : [{ rank: 1, name: `${name || 'Atleta'} (tu)`, me: true, streak, pts: points }];
+    const myRank = board.find((r) => r.me)?.rank;
 
     return (
       <>
@@ -1316,25 +1685,25 @@ export default function FitPlanMobile({
           <div className="row">
             <div>
               <h1 style={{ fontSize: 26 }}>{name}</h1>
-              <small>Nível 4 · {isRunning ? 'Maratonista de Elite' : `Lenda do ${sport.toLowerCase()}`}</small>
+              <small>Nível {level} · {sport}</small>
             </div>
             <div style={{ textAlign: 'right' }}>
-              <div className="n" style={isRunning ? { color: 'var(--strava)' } : {}}>{isRunning ? 80 : 78}</div>
+              <div className="n" style={isRunning ? { color: 'var(--strava)' } : {}}>{ovr}</div>
               <small>OVR</small>
             </div>
           </div>
           <div style={{ marginTop: 18, display: 'flex', justifyContent: 'space-between' }}>
-            <small>Progresso para o nível 5</small>
-            <small>0/100 XP</small>
+            <small>Progresso para o nível {level + 1}</small>
+            <small>{xp}/100 pts</small>
           </div>
-          {renderProgressBar(0, isRunning ? 'var(--strava)' : 'var(--lime)', 'margin-top:6px')}
+          {renderProgressBar(xp, isRunning ? 'var(--strava)' : 'var(--lime)', 'margin-top:6px')}
           <div className="stats">
             <div>
-              <b>#4</b>
+              <b>{myRank ? `#${myRank}` : '—'}</b>
               <small>Liga</small>
             </div>
             <div>
-              <b>0 d</b>
+              <b>{streak} d</b>
               <small>Sequência</small>
             </div>
             <div>
@@ -1354,6 +1723,7 @@ export default function FitPlanMobile({
         </div>
 
         <h2>Atributos {isRunning ? 'do Corredor' : ''}</h2>
+        <small>Percentagem dos exercícios desta semana concluídos em cada atributo · OVR = média</small>
         <div className="card" style={{ marginTop: 8 }}>
           {ax.map((n, i) => (
             <div key={i} className="at" style={i === 0 ? { marginTop: 0 } : {}}>
@@ -1367,21 +1737,23 @@ export default function FitPlanMobile({
           ))}
         </div>
 
-        <h2>Classificação da liga {isRunning ? 'Strava' : ''}</h2>
-        {leaderboard.map((l, i) => (
-          <div key={i} className={`lg ${l[0].includes('tu') ? 'me' : ''}`} style={isRunning && l[0].includes('tu') ? { borderColor: 'var(--strava)' } : {}}>
-            <b className="mu">#{i + 1}</b>
-            <span className="av" style={isRunning && l[0].includes('tu') ? { background: 'var(--strava)' } : {}}>{l[0][0]}</span>
+        <h2>Classificação da liga</h2>
+        <small>5 pts por exercício concluído · 10 pts por km de corrida real (o modo Demo não conta)</small>
+        {board.map((l, i) => (
+          <div key={i} className={`lg ${l.me ? 'me' : ''}`} style={isRunning && l.me ? { borderColor: 'var(--strava)' } : {}}>
+            <b className="mu">#{l.rank}</b>
+            <span className="av" style={isRunning && l.me ? { background: 'var(--strava)' } : {}}>{(l.name || '?')[0]}</span>
             <span>
-              <b>{l[0]}</b>
+              <b>{l.name}</b>
               <br />
               <small>
-                {l[1]} · {l[2]} dias seguidos
+                {l.streak} {l.streak === 1 ? 'dia seguido' : 'dias seguidos'}
               </small>
             </span>
-            <b style={{ color: isRunning ? 'var(--strava)' : 'var(--lime)', fontSize: 18 }}>{l[3]}</b>
+            <b style={{ color: isRunning ? 'var(--strava)' : 'var(--lime)', fontSize: 18 }}>{l.pts}</b>
           </div>
         ))}
+        {!uid && <p className="mu" style={{ marginTop: 10 }}>Inicia sessão para entrares na classificação com outros utilizadores.</p>}
       </>
     );
   };
@@ -1392,7 +1764,7 @@ export default function FitPlanMobile({
       <div className="top">
         <img className="logo" src={LOGO_MARK} alt="FitPlan" />
         <div>
-          <small>Coach com IA</small>
+          <small>Coach · respostas predefinidas</small>
           <h1>Assistente {isRunning ? 'de Corrida' : 'FitPlan'}</h1>
         </div>
       </div>
@@ -1464,7 +1836,11 @@ export default function FitPlanMobile({
         onChange={(e) => {
           const sp = e.target.value;
           setSport(sp);
-          setDone({});
+          setDoneByWeek({});
+          if (uid) {
+            queue({ type: 'sports', data: { sports: sports.length ? sports : [sp], primary: sp, improve } });
+            queue({ type: 'createPlan', sport: sp });
+          }
           if (sp === 'Corrida') {
             showToast('🏃 Modo Corrida & Strava GPS ativado!');
           } else {
@@ -1515,10 +1891,107 @@ export default function FitPlanMobile({
       </button>
 
       <button className="danger" onClick={handleWipe}>
-        {resetPending ? 'Toca outra vez para sair' : 'Sair'}
+        {resetPending ? 'Toca outra vez para recomeçar' : 'Recomeçar e criar plano novo'}
       </button>
+
+      {/* Conta e sincronização */}
+      <div className="card" style={{ marginTop: 22 }}>
+        {cloud ? (
+          <>
+            <small className="mu">Sessão iniciada como</small>
+            <b style={{ display: 'block', marginTop: 2 }}>{session?.user?.email}</b>
+            <small className="mu" style={{ display: 'block', marginTop: 8 }}>
+              {!online ? '📴 Sem ligação · ' : '☁️ Ligado · '}
+              {pendingSync ? `${pendingSync} alteração(ões) por sincronizar` : 'tudo sincronizado'}
+            </small>
+            {pendingSync > 0 && (
+              <button className="cta" style={{ background: 'var(--s2)', color: 'var(--tx)', marginTop: 10, height: 42 }} onClick={() => runSync()}>
+                Sincronizar agora
+              </button>
+            )}
+          </>
+        ) : (
+          <small className="mu">Modo local: o Supabase não está configurado (.env.local), por isso os dados ficam só neste dispositivo.</small>
+        )}
+      </div>
+      {cloud && uid && (
+        <button className="danger" onClick={handleLogout}>
+          Terminar sessão
+        </button>
+      )}
     </>
   );
+
+
+  // ── ECRÃ DE AUTENTICAÇÃO (mesmo estilo visual do onboarding) ──
+  const renderAuth = () => {
+    if (!authReady) {
+      return (
+        <main>
+          <div style={{ textAlign: 'center', marginTop: 80 }}>
+            <img src={LOGO_FULL} alt="FitPlan" style={{ width: 160, height: 'auto', borderRadius: 24 }} />
+            <p className="mu" style={{ marginTop: 18 }}>A carregar…</p>
+          </div>
+        </main>
+      );
+    }
+    const titles = {
+      login: ['Entrar na tua conta', 'Os teus planos, treinos e corridas ficam guardados na cloud.'],
+      register: ['Criar conta', 'Regista-te para guardar o teu progresso em qualquer dispositivo.'],
+      forgot: ['Recuperar palavra-passe', 'Indica o email da tua conta e enviamos-te uma ligação.'],
+      recover: ['Nova palavra-passe', 'Escolhe a nova palavra-passe da tua conta.'],
+    }[authView];
+    const cta = { login: 'Entrar', register: 'Criar conta', forgot: 'Enviar ligação', recover: 'Guardar palavra-passe' }[authView];
+    return (
+      <main>
+        <div style={{ textAlign: 'center' }}>
+          <img src={LOGO_FULL} alt="FitPlan" style={{ width: 160, height: 'auto', borderRadius: 24 }} />
+        </div>
+        <h1 style={{ marginTop: 18 }}>{titles[0]}</h1>
+        <p className="mu" style={{ margin: '6px 0 0' }}>{titles[1]}</p>
+        <form noValidate onSubmit={(e) => { e.preventDefault(); if (!authBusy) handleAuth(); }}>
+          {authView === 'register' && (
+            <>
+              <label htmlFor="au-nm">Nome</label>
+              <input id="au-nm" value={authName} onChange={(e) => setAuthName(e.target.value)} maxLength={20} placeholder="O teu nome" autoComplete="name" />
+            </>
+          )}
+          {authView !== 'recover' && (
+            <>
+              <label htmlFor="au-em">Email</label>
+              <input id="au-em" type="email" inputMode="email" autoCapitalize="none" autoComplete="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="nome@exemplo.com" />
+            </>
+          )}
+          {authView !== 'forgot' && (
+            <>
+              <label htmlFor="au-pw">{authView === 'recover' ? 'Nova palavra-passe' : 'Palavra-passe'}</label>
+              <input id="au-pw" type="password" autoComplete={authView === 'login' ? 'current-password' : 'new-password'} value={authPass} onChange={(e) => setAuthPass(e.target.value)} placeholder="mínimo 6 caracteres" />
+            </>
+          )}
+          {authMsg && (
+            <div className="note" style={{ marginTop: 14, ...(authMsg.kind === 'ok' ? { background: 'rgba(198,244,50,0.08)', borderColor: 'rgba(198,244,50,0.35)', color: 'var(--tx)' } : {}) }}>
+              <Icon name={authMsg.kind === 'ok' ? 'ok' : 'warn'} size={18} />
+              <span>{authMsg.text}</span>
+            </div>
+          )}
+          <button type="submit" className="cta alt" style={{ marginTop: 22, opacity: authBusy ? 0.5 : 1 }} disabled={authBusy}>
+            {authBusy ? 'Aguarda…' : cta}
+          </button>
+        </form>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 18, textAlign: 'center' }}>
+          {authView === 'login' && (
+            <>
+              <button className="mu" style={{ background: 'none', border: 'none' }} onClick={() => { setAuthView('register'); setAuthMsg(null); }}>Ainda não tens conta? <b style={{ color: 'var(--lime)' }}>Regista-te</b></button>
+              <button className="mu" style={{ background: 'none', border: 'none' }} onClick={() => { setAuthView('forgot'); setAuthMsg(null); }}>Esqueceste a palavra-passe?</button>
+            </>
+          )}
+          {authView !== 'login' && (
+            <button className="mu" style={{ background: 'none', border: 'none' }} onClick={() => { setAuthView('login'); setAuthMsg(null); }}>Voltar ao início de sessão</button>
+          )}
+        </div>
+      </main>
+    );
+  };
 
   // Navegação: Quando Corrida está ativa, temos 5 abas com a aba Strava "Gravar"
   const navTabs = isRunning
@@ -1999,7 +2472,9 @@ export default function FitPlanMobile({
         .toast.on { opacity: 1; transform: translate(-50%, 0); }
       `}</style>
 
-      {!onboarded ? (
+      {cloud && (!session || authView === 'recover') ? (
+        renderAuth()
+      ) : !onboarded ? (
         <main>
           <div style={{ textAlign: 'center' }}>
             <img src={LOGO_FULL} alt="FitPlan" style={{ width: obStep === 0 ? 200 : 96, height: 'auto', borderRadius: 24 }} />

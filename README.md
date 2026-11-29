@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  A cross-platform mobile app (Expo / React Native) with personalized weekly training plans, nutrition and recovery guides, a GPS run tracker with per-km splits, a coach chat, and a profile with league ranking. Works fully offline, with all data stored on the device.
+  A cross-platform mobile app (Expo / React Native) with personalized weekly training plans, nutrition and recovery guides, a GPS run tracker with per-km splits, a coach chat, and a profile with league ranking. Accounts and cloud sync with Supabase (Auth, PostgreSQL with Row Level Security, Storage), with an offline cache on the device.
 </p>
 
 <p align="center">
@@ -22,9 +22,10 @@
 - **📅 Weekly Training Plan** — Day-by-day plan with gym work, sport-specific drills, jump/plyometrics, recovery, meals and supplements, adapted to your sport, level and equipment.
 - **🏃 Running Mode** — Dedicated running plan (pace sessions, fartlek, long runs) with its own themed UI and navigation.
 - **📍 GPS Run Tracker** — Record your route with distance, moving time, pace, elevation gain, calories and per-km splits. Start / pause / stop controls, live map and a **simulation mode** to test without going outside.
-- **🗂️ Run History & PRs** — Runs are saved on-device (SQLite key-value store) and shown in a history feed, with personal-record highlights.
+- **🗂️ Run History** — Runs (with GPS points and per-km splits) are cached on-device and synced to Supabase; simulated (Demo) runs are clearly labelled and never count for the ranking.
+- **🔐 Accounts & Sync** — Sign up, log in, password recovery and persistent sessions (Supabase Auth). Changes made offline are queued and sent when the connection returns.
 - **📋 Exercise Checklists** — Mark exercises as done per day and category; progress rings show weekly completion.
-- **🏆 Profile & League** — Overall rating, attribute radar chart and league standings.
+- **🏆 Profile & League** — Rating and attribute radar computed from completed exercises; league standings with real users, scored on the server.
 - **💬 Coach Chat** — Chat screen with suggested questions about training, running, nutrition and recovery. Replies are currently predefined (no AI backend).
 - **🏀 Multi-Sport Support** — Choose one or more sports and the areas you want to improve during onboarding.
 - **⚙️ Guided Onboarding** — Step-by-step setup: name, sports, age, weight, level and equipment.
@@ -56,7 +57,12 @@ FitPlan/
     ├── constants/                 # Theme and logo
     ├── hooks/                     # Color scheme and theme hooks
     └── lib/
-        └── runs.ts                # Run model + persistence (expo-sqlite kv-store)
+        ├── runs.ts                # Run model, GPS maths and local cache
+        ├── local-store.ts         # Offline storage helpers
+        └── supabase/              # Supabase client + services (auth, plans, runs, sync…)
+supabase/
+├── migrations/                    # SQL: schema, functions, RLS, storage, catalogue seed
+└── tests/                         # RLS tests (SQL) + browser E2E tests
 ```
 
 ---
@@ -103,9 +109,16 @@ npm run web      # Web
 Edit `.env.local`:
 
 ```env
+# Supabase (Project Settings → API). Use the PUBLISHABLE key only — never the service_role key.
+EXPO_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
+EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
+
 # Google Maps (optional, used by map views)
 EXPO_PUBLIC_GOOGLE_MAPS_API_KEY=your_key_here
 ```
+
+Without the Supabase variables the app runs in **local mode** (data stays on the device).
+Database setup, migrations, RLS policies and tests: see [`docs/SUPABASE.md`](docs/SUPABASE.md).
 
 ### Lint & Typecheck
 
@@ -123,7 +136,8 @@ npx tsc --noEmit
 | Framework   | Expo SDK 58, React 19, React Native 0.88                      |
 | Navigation  | Expo Router (typed routes)                                    |
 | Language    | TypeScript, React Compiler enabled                            |
-| Storage     | `expo-sqlite` (kv-store) for runs, `localStorage` for plan state |
+| Backend     | Supabase: Auth, PostgreSQL + RLS, Storage (`@supabase/supabase-js`) |
+| Storage     | `localStorage` offline cache + sync queue                     |
 | Location    | `expo-location` (foreground + background)                     |
 | Maps        | `react-native-maps`                                           |
 | Animations  | `react-native-reanimated`, `react-native-worklets`            |
